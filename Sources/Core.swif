@@ -1,0 +1,408 @@
+import SwiftUI
+import UIKit
+
+// MARK: - Giao diện
+
+enum Theme {
+    static let ink   = Color(red: 0.039, green: 0.043, blue: 0.063)
+    static let panel = Color(red: 0.090, green: 0.094, blue: 0.125)
+    static let paper = Color(red: 0.925, green: 0.906, blue: 0.863)
+    static let mist  = Color(red: 0.604, green: 0.612, blue: 0.659)
+    static let lamp  = Color(red: 0.957, green: 0.718, blue: 0.251)
+}
+
+extension Font {
+    static func display(_ size: CGFloat) -> Font {
+        Font.system(size: size, weight: .bold, design: .serif)
+    }
+}
+
+private let genreMap: [String: String] = [
+    "Action": "Hành động", "Adventure": "Phiêu lưu", "Comedy": "Hài hước",
+    "Crime": "Hình sự", "Drama": "Chính kịch", "Fantasy": "Giả tưởng",
+    "Historical": "Lịch sử", "Horror": "Kinh dị", "Magical Girls": "Phép thuật",
+    "Mecha": "Robot", "Medical": "Y khoa", "Mystery": "Bí ẩn",
+    "Philosophical": "Triết lý", "Psychological": "Tâm lý", "Romance": "Lãng mạn",
+    "Sci-Fi": "Khoa học viễn tưởng", "Slice of Life": "Đời thường",
+    "Sports": "Thể thao", "Superhero": "Siêu anh hùng", "Thriller": "Giật gân",
+    "Tragedy": "Bi kịch", "Wuxia": "Võ hiệp", "School Life": "Học đường",
+    "Martial Arts": "Võ thuật", "Supernatural": "Siêu nhiên"
+]
+
+func genreVi(_ s: String) -> String { genreMap[s] ?? s }
+
+private let isoParser: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime]
+    return f
+}()
+
+private let relFormatter: RelativeDateTimeFormatter = {
+    let f = RelativeDateTimeFormatter()
+    f.locale = Locale(identifier: "vi_VN")
+    f.unitsStyle = .short
+    return f
+}()
+
+func timeAgo(_ d: Date) -> String {
+    relFormatter.localizedString(for: d, relativeTo: Date())
+}
+
+// MARK: - Dữ liệu MangaDex
+
+struct MDRelAttr: Codable, Hashable {
+    var fileName: String?
+    var name: String?
+
+    enum CodingKeys: String, CodingKey { case fileName, name }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fileName = try? c.decode(String.self, forKey: .fileName)
+        name = try? c.decode(String.self, forKey: .name)
+    }
+}
+
+struct MDRel: Codable, Hashable {
+    let id: String
+    let type: String
+    let attributes: MDRelAttr?
+}
+
+struct MDManga: Codable, Hashable, Identifiable {
+    let id: String
+    let attributes: Attr
+    let relationships: [MDRel]?
+
+    struct Attr: Codable, Hashable {
+        var title: [String: String]
+        var altTitles: [[String: String]]
+        var desc: [String: String]
+        var status: String?
+        var year: Int?
+        var tags: [Tag]
+
+        enum CodingKeys: String, CodingKey {
+            case title, altTitles, desc = "description", status, year, tags
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = (try? c.decode([String: String].self, forKey: .title)) ?? [:]
+            altTitles = (try? c.decode([[String: String]].self, forKey: .altTitles)) ?? []
+            desc = (try? c.decode([String: String].self, forKey: .desc)) ?? [:]
+            status = try? c.decode(String.self, forKey: .status)
+            year = try? c.decode(Int.self, forKey: .year)
+            tags = (try? c.decode([Tag].self, forKey: .tags)) ?? []
+        }
+    }
+
+    struct Tag: Codable, Hashable, Identifiable {
+        let id: String
+        let attributes: TagAttr
+    }
+
+    struct TagAttr: Codable, Hashable {
+        let name: [String: String]
+        let group: String?
+    }
+}
+
+extension MDManga {
+    var displayTitle: String {
+        let a = attributes
+        if let t = a.title["vi"] { return t }
+        for alt in a.altTitles {
+            if let t = alt["vi"] { return t }
+        }
+        if let t = a.title["en"] { return t }
+        return a.title.values.first ?? "Chưa có tên"
+    }
+
+    var altTitle: String? {
+        let other = attributes.title["en"] ?? attributes.title.values.first
+        guard let o = other, o != displayTitle else { return nil }
+        return o
+    }
+
+    var summary: String {
+        let d = attributes.desc
+        let raw = d["vi"] ?? d["en"] ?? d.values.first ?? ""
+        let cut = raw.components(separatedBy: "---").first ?? raw
+        let text = cut.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "Chưa có mô tả." : text
+    }
+
+    func cover(_ size: Int) -> URL? {
+        let rel = (relationships ?? []).first(where: { $0.type == "cover_art" })
+        guard let file = rel?.attributes?.fileName else { return nil }
+        return URL(string: "https://uploads.mangadex.org/covers/\(id)/\(file).\(size).jpg")
+    }
+
+    var authors: String {
+        let names = (relationships ?? [])
+            .filter { $0.type == "author" }
+            .compactMap { $0.attributes?.name }
+        return names.isEmpty ? "Đang cập nhật" : names.joined(separator: ", ")
+    }
+
+    var statusText: String {
+        switch attributes.status ?? "" {
+        case "ongoing": return "Đang tiến hành"
+        case "completed": return "Hoàn thành"
+        case "hiatus": return "Tạm ngưng"
+        case "cancelled": return "Đã hủy"
+        default: return "Chưa rõ"
+        }
+    }
+
+    var statusColor: Color {
+        switch attributes.status ?? "" {
+        case "ongoing": return Color.green
+        case "completed": return Theme.lamp
+        default: return Theme.mist
+        }
+    }
+
+    var genreNames: [String] {
+        attributes.tags
+            .filter { $0.attributes.group == "genre" || $0.attributes.group == "theme" }
+            .compactMap { $0.attributes.name["en"] }
+            .map { genreVi($0) }
+    }
+}
+
+struct MDChapter: Codable, Hashable, Identifiable {
+    let id: String
+    let attributes: Attr
+    let relationships: [MDRel]?
+
+    struct Attr: Codable, Hashable {
+        let chapter: String?
+        let title: String?
+        let pages: Int?
+        let publishAt: String?
+        let externalUrl: String?
+    }
+}
+
+extension MDChapter {
+    var number: Double { Double(attributes.chapter ?? "") ?? -1 }
+    var key: String { attributes.chapter ?? id }
+    var readable: Bool { (attributes.pages ?? 0) > 0 && attributes.externalUrl == nil }
+
+    var groupName: String {
+        let g = (relationships ?? []).first(where: { $0.type == "scanlation_group" })
+        return g?.attributes?.name ?? "Không rõ nhóm"
+    }
+
+    var shortName: String {
+        if let c = attributes.chapter, !c.isEmpty { return "Chương \(c)" }
+        return "Oneshot"
+    }
+
+    var label: String {
+        if let t = attributes.title, !t.isEmpty { return "\(shortName): \(t)" }
+        return shortName
+    }
+
+    var dateText: String {
+        guard let s = attributes.publishAt, let d = isoParser.date(from: s) else { return "" }
+        return timeAgo(d)
+    }
+}
+
+struct MDList<T: Decodable>: Decodable {
+    let data: [T]
+    let total: Int?
+}
+
+struct AtHome: Decodable {
+    let baseUrl: String
+    let chapter: Files
+
+    struct Files: Decodable {
+        let hash: String
+        let data: [String]
+        let dataSaver: [String]
+    }
+}
+
+// MARK: - API
+
+enum MD {
+    static let ua = "TruyenDemPersonal/1.0 (iOS, personal reader)"
+
+    static var lang: String { UserDefaults.standard.string(forKey: "lang") ?? "vi" }
+
+    static var ratings: [String] {
+        UserDefaults.standard.bool(forKey: "adult")
+            ? ["safe", "suggestive", "erotica", "pornographic"]
+            : ["safe", "suggestive"]
+    }
+
+    static func fetch<T: Decodable>(_ type: T.Type, _ path: String,
+                                    _ query: [(String, String)] = []) async throws -> T {
+        var comps = URLComponents(string: "https://api.mangadex.org" + path)!
+        comps.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+        var req = URLRequest(url: comps.url!)
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        var tries = 0
+        while true {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 429 && tries < 3 {
+                tries += 1
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                continue
+            }
+            guard (200..<300).contains(code) else { throw URLError(.badServerResponse) }
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+    }
+
+    static func mangaList(sort: String, title: String = "", tag: String? = nil,
+                          offset: Int = 0, limit: Int = 24) async throws -> [MDManga] {
+        var q: [(String, String)] = [
+            ("limit", String(limit)), ("offset", String(offset)),
+            ("includes[]", "cover_art"), ("includes[]", "author"),
+            ("availableTranslatedLanguage[]", lang), ("hasAvailableChapters", "true"),
+            ("order[\(sort)]", "desc")
+        ]
+        for r in ratings { q.append(("contentRating[]", r)) }
+        if !title.isEmpty { q.append(("title", title)) }
+        if let t = tag { q.append(("includedTags[]", t)) }
+        return try await fetch(MDList<MDManga>.self, "/manga", q).data
+    }
+
+    static func chapters(mangaId: String) async throws -> [MDChapter] {
+        var all: [MDChapter] = []
+        var offset = 0
+        while true {
+            var q: [(String, String)] = [
+                ("limit", "500"), ("offset", String(offset)),
+                ("translatedLanguage[]", lang), ("order[chapter]", "desc"),
+                ("includes[]", "scanlation_group")
+            ]
+            for r in ["safe", "suggestive", "erotica", "pornographic"] {
+                q.append(("contentRating[]", r))
+            }
+            let page = try await fetch(MDList<MDChapter>.self, "/manga/\(mangaId)/feed", q)
+            all += page.data
+            offset += page.data.count
+            if page.data.isEmpty || offset >= (page.total ?? 0) || offset >= 9_500 { break }
+        }
+        return all.filter { $0.readable }
+    }
+
+    static func pages(chapterId: String, dataSaver: Bool) async throws -> [URL] {
+        let r = try await fetch(AtHome.self, "/at-home/server/\(chapterId)")
+        let mode = dataSaver ? "data-saver" : "data"
+        let files = dataSaver ? r.chapter.dataSaver : r.chapter.data
+        return files.compactMap { URL(string: "\(r.baseUrl)/\(mode)/\(r.chapter.hash)/\($0)") }
+    }
+
+    static func genres() async throws -> [MDManga.Tag] {
+        let all = try await fetch(MDList<MDManga.Tag>.self, "/manga/tag").data
+        return all
+            .filter { $0.attributes.group == "genre" }
+            .sorted { ($0.attributes.name["en"] ?? "") < ($1.attributes.name["en"] ?? "") }
+    }
+}
+
+// MARK: - Tải và nhớ ảnh
+
+final class ImageStore {
+    static let shared = ImageStore()
+    private let memory = NSCache<NSURL, UIImage>()
+    private let session: URLSession
+
+    init() {
+        memory.totalCostLimit = 160 * 1024 * 1024
+        let cfg = URLSessionConfiguration.default
+        cfg.urlCache = URLCache(memoryCapacity: 24 * 1024 * 1024,
+                                diskCapacity: 800 * 1024 * 1024)
+        cfg.requestCachePolicy = .returnCacheDataElseLoad
+        cfg.timeoutIntervalForRequest = 40
+        session = URLSession(configuration: cfg)
+    }
+
+    func image(_ url: URL) async -> UIImage? {
+        if let hit = memory.object(forKey: url as NSURL) { return hit }
+        var req = URLRequest(url: url)
+        req.setValue(MD.ua, forHTTPHeaderField: "User-Agent")
+        for _ in 0..<2 {
+            if let result = try? await session.data(for: req),
+               (result.1 as? HTTPURLResponse)?.statusCode == 200,
+               let img = UIImage(data: result.0) {
+                let prepared = await img.byPreparingForDisplay()
+                let ready = prepared ?? img
+                let cost = Int(ready.size.width * ready.scale * ready.size.height * ready.scale * 4)
+                memory.setObject(ready, forKey: url as NSURL, cost: cost)
+                return ready
+            }
+            if Task.isCancelled { return nil }
+        }
+        return nil
+    }
+
+    func clear() {
+        memory.removeAllObjects()
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
+}
+
+// MARK: - Theo dõi và lịch sử (lưu trong máy)
+
+final class Store: ObservableObject {
+    struct Entry: Codable, Identifiable, Hashable {
+        let manga: MDManga
+        var chapterId: String
+        var chapterName: String
+        var date: Date
+        var id: String { manga.id }
+    }
+
+    @Published var favorites: [MDManga] = [] { didSet { save(favorites, "fav") } }
+    @Published var history: [Entry] = [] { didSet { save(history, "hist") } }
+    @Published var read: Set<String> = [] { didSet { save(Array(read), "read") } }
+
+    init() {
+        favorites = Store.load("fav") ?? []
+        history = Store.load("hist") ?? []
+        let ids: [String] = Store.load("read") ?? []
+        read = Set(ids)
+    }
+
+    private static func load<T: Decodable>(_ key: String) -> T? {
+        guard let d = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: d)
+    }
+
+    private func save<T: Encodable>(_ value: T, _ key: String) {
+        if let d = try? JSONEncoder().encode(value) {
+            UserDefaults.standard.set(d, forKey: key)
+        }
+    }
+
+    func isFav(_ id: String) -> Bool { favorites.contains { $0.id == id } }
+
+    func toggleFav(_ m: MDManga) {
+        if let i = favorites.firstIndex(where: { $0.id == m.id }) {
+            favorites.remove(at: i)
+        } else {
+            favorites.insert(m, at: 0)
+        }
+    }
+
+    func isRead(_ chapterId: String) -> Bool { read.contains(chapterId) }
+
+    func lastRead(_ mangaId: String) -> Entry? { history.first { $0.id == mangaId } }
+
+    func markRead(_ m: MDManga, _ c: MDChapter) {
+        read.insert(c.id)
+        var h = history.filter { $0.id != m.id }
+        h.insert(Entry(manga: m, chapterId: c.id, chapterName: c.shortName, date: Date()), at: 0)
+        history = Array(h.prefix(100))
+    }
+}
